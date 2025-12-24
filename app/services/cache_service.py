@@ -30,7 +30,8 @@ class CacheService:
         try:
             self.qdrant_client = AsyncQdrantClient(
                 url=self.settings.qdrant_url,
-                timeout=30
+                timeout=30,
+                prefer_grpc=True
             )
 
             # Check if collection exists, create if not
@@ -73,11 +74,11 @@ class CacheService:
             Tuple of (CacheEntry, similarity_score) if found, None otherwise
         """
         try:
-            # Search in Qdrant
+            # Search in Qdrant - get multiple results to find first non-expired entry
             search_results = await self.qdrant_client.search(
                 collection_name=self.collection_name,
                 query_vector=query_embedding,
-                limit=1,
+                limit=10,  # Get more results to find first non-expired
                 score_threshold=self.settings.similarity_threshold
             )
 
@@ -85,33 +86,45 @@ class CacheService:
                 logger.debug("No similar queries found above threshold")
                 return None
 
-            result = search_results[0]
-            similarity_score = result.score
-            vector_id = result.id
-
-            logger.debug(f"Found similar query with score: {similarity_score:.4f}, vector_id: {vector_id}")
-
-            # Fetch from PostgreSQL
-            stmt = select(CacheEntry).where(CacheEntry.vector_id == str(vector_id))
-            db_result = await db.execute(stmt)
-            cache_entry = db_result.scalar_one_or_none()
-
-            if not cache_entry:
-                logger.warning(f"Vector {vector_id} found in Qdrant but not in PostgreSQL")
-                return None
-
-            # Check if entry is expired
+            # Fetch all vector IDs from search results
+            vector_ids = [str(result.id) for result in search_results]
+            
+            # Fetch all matching entries from PostgreSQL at once
             now = datetime.now(timezone.utc)
-            if cache_entry.expires_at and cache_entry.expires_at < now:
-                logger.info(f"Cache entry {cache_entry.id} is expired, will be cleaned up")
+            stmt = select(CacheEntry).where(
+                CacheEntry.vector_id.in_(vector_ids),
+                CacheEntry.expires_at > now  # Filter expired entries in query
+            ).order_by(CacheEntry.created_at.desc())  # Prefer newer entries
+            
+            db_result = await db.execute(stmt)
+            valid_entries = db_result.scalars().all()
+
+            if not valid_entries:
+                logger.debug("No non-expired cache entries found")
                 return None
 
-            # Update access metrics
-            cache_entry.access_count += 1
-            cache_entry.last_accessed_at = now
-            await db.commit()
+            # Find the entry with highest similarity score
+            # Create a mapping of vector_id -> cache_entry
+            entry_map = {entry.vector_id: entry for entry in valid_entries}
+            
+            # Find the first result that has a valid cache entry
+            for result in search_results:
+                vector_id = str(result.id)
+                if vector_id in entry_map:
+                    cache_entry = entry_map[vector_id]
+                    similarity_score = result.score
+                    
+                    logger.debug(f"Found similar query with score: {similarity_score:.4f}, vector_id: {vector_id}")
 
-            return cache_entry, similarity_score
+                    # Update access metrics
+                    cache_entry.access_count += 1
+                    cache_entry.last_accessed_at = now
+                    await db.commit()
+
+                    return cache_entry, similarity_score
+
+            logger.debug("No valid cache entries found in search results")
+            return None
 
         except Exception as e:
             logger.error(f"Error searching similar queries: {str(e)}")

@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     # Qdrant Configuration
     qdrant_host: str = "localhost"
-    qdrant_port: int = 6333
+    qdrant_port: int = 6334  # gRPC port (6333 is REST)
     qdrant_collection_name: str = "query_embeddings"
 
     # Cache Configuration
