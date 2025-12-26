@@ -526,9 +526,6 @@ pip install aiohttp
 # Run benchmark (clear cache first)
 python tests/benchmark.py --clear-cache
 
-# Run with load test
-python tests/benchmark.py --clear-cache --load-test
-
 # Custom API URL
 python tests/benchmark.py --api-url http://localhost:3000
 ```
@@ -612,21 +609,6 @@ curl -X POST http://localhost:3000/api/query \
 curl http://localhost:3000/api/stats
 ```
 
-### Load Testing (Basic)
-
-#### Create test payload file
-
-```bash
-echo '{"query": "Test query"}' > query.json
-```
-
-#### Run load test with Apache Bench
-
-```bash
-ab -n 100 -c 10 -p query.json -T application/json \
-  http://localhost:3000/api/query
-```
-
 ### Monitoring
 
 **Key Metrics to Track:**
@@ -673,45 +655,37 @@ AI-Semantic-Caching/
 └── README.md
 ```
 
-## Troubleshooting
+## Resources
 
-### Common Issues
+### Documentation & Guides
 
-**"Cache service not initialized"**
-- Wait 10-15 seconds after `docker-compose up` for services to start
-- Check `docker-compose logs api` for errors
+- **[RAG必备武器：Embedding与Rerank的协同召回作战](https://www.53ai.com/news/RAG/2024121865923.html)** - Comprehensive guide on Embedding and Rerank collaboration in RAG systems (Chinese)
+- **[Qdrant Documentation](https://qdrant.tech/documentation/)** - Complete Qdrant vector database documentation
+- **[Qdrant Search Concepts](https://qdrant.tech/documentation/concepts/search/)** - Understanding vector search in Qdrant
+- **[Qdrant Quantization Guide](https://qdrant.tech/documentation/guides/quantization/#searching-with-quantization)** - Vector quantization for memory efficiency
+- **[Elasticsearch Vector Search (KNN)](https://www.elastic.co/docs/solutions/search/vector/knn)** - Elasticsearch vector similarity search documentation
 
-**"Error connecting to Qdrant"**
-- Verify Qdrant container is running: `docker ps | grep qdrant`
-- Check health: `curl http://localhost:6333/healthz`
+### Some Recommended Open Source Chinese SOTA Models
 
-**"PostgreSQL connection failed"**
-- Verify credentials in `.env` match `docker-compose.yml`
-- Check logs: `docker-compose logs postgres`
+#### Embedding Models
 
-**Low cache hit rate (<40%)**
-- Lower `SIMILARITY_THRESHOLD` (try 0.80)
-- Check if queries are too diverse
-- Verify embedding model is appropriate
+1. **IEITYuan/Yuan-embedding-1.0**
+   - Developer: Inspur Information
+   - Context length: 512 tokens max
+   - Model size: 326MB
 
-## Future Enhancements
+2. **TencentBAC/Conan-embedding-v1**
+   - Developer: Tencent
+   - Context length: 512 tokens max
+   - Model size: 326MB
 
-1. **Multi-language Support**: Detect and handle queries in different languages
-2. **Query Normalization**: Preprocess queries to improve matching (lowercasing, stemming)
-3. **Hierarchical Caching**: Different thresholds for different confidence levels
-4. **Active Learning**: Identify and pre-cache trending queries
-5. **Cost Analytics**: Detailed breakdown of savings per query type
-6. **A/B Testing**: Compare different embedding models and thresholds
-7. **Grafana Dashboard**: Real-time monitoring and visualization
+#### Reranker Models
 
-## License
+1. **bge-reranker-v2-m3**
+2. **BCEmbedding**
+3. **ByteDance/ListConRanker**
 
-This project is part of the Boardy AI technical assessment.
+### Additional Resources
 
-## Support
-
-For issues or questions, please refer to the Docker logs:
-
-```bash
-docker-compose logs -f
-```
+- Model repositories: Hugging Face, ModelScope
+- Open source RAG frameworks: LangChain, LlamaIndex, RAGFlow
