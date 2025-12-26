@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     # Reranking Configuration (Two-stage retrieval)
     enable_reranking: bool = True  # Enable cross-encoder reranking for better precision
     rerank_top_k: int = 5  # Number of top candidates to rerank
+    
+    # Hybrid Matching Configuration (Vector + Lexical)
+    enable_lexical_matching: bool = True  # Enable lexical matching for hybrid search
+    lexical_threshold: float = 0.3  # Minimum lexical similarity (Jaccard) to apply bonus
+    enable_abbreviation_matching: bool = True  # Enable abbreviation matching (AI ↔ artificial intelligence)
 
     # Application Configuration
     app_name: str = "Semantic Cache API"

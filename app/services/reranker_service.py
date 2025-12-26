@@ -1,6 +1,8 @@
 from app.config import get_settings
+from app.services.lexical_matcher import LexicalMatcher
 import logging
 from typing import List, Tuple
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +25,9 @@ class RerankerService:
         self.settings = get_settings()
         self.enabled = getattr(self.settings, 'enable_reranking', True)  # Enable by default
         self.rerank_top_k = getattr(self.settings, 'rerank_top_k', 5)
-        logger.info(f"RerankerService initialized (enabled={self.enabled}, top_k={self.rerank_top_k})")
+        self.enable_lexical = getattr(self.settings, 'enable_lexical_matching', True)  # Enable by default
+        self.lexical_threshold = getattr(self.settings, 'lexical_threshold', 0.3)  # Minimum lexical similarity for bonus
+        logger.info(f"RerankerService initialized (enabled={self.enabled}, top_k={self.rerank_top_k}, lexical={self.enable_lexical})")
 
     async def rerank_candidates(
         self,
@@ -63,10 +67,31 @@ class RerankerService:
                     np.linalg.norm(query_embedding) * np.linalg.norm(cached_embedding)
                 )
                 
-                # Rerank score: weighted combination
+                # Cross-encoder rerank score: weighted combination
                 # 60% original embedding score, 40% rerank similarity
-                # This boosts borderline cases (0.75-0.84) that are semantically similar
                 rerank_score = 0.6 * embedding_score + 0.4 * similarity
+                
+                # Hybrid matching: Add lexical bonus if enabled
+                if self.enable_lexical:
+                    # Check if abbreviation matching is enabled in config
+                    enable_abbrev = getattr(self.settings, 'enable_abbreviation_matching', True)
+                    
+                    lexical_overlap, abbrev_bonus = LexicalMatcher.calculate_lexical_similarity(
+                        query, cached_query, enable_abbreviation=enable_abbrev
+                    )
+                    
+                    # Apply lexical bonus if lexical similarity is above threshold
+                    if lexical_overlap >= self.lexical_threshold:
+                        # Boost score with lexical matching
+                        # Formula: hybrid = 0.7 * rerank_score + 0.3 * lexical_overlap + abbrev_bonus
+                        rerank_score = LexicalMatcher.hybrid_score(
+                            vector_score=rerank_score,
+                            lexical_score=lexical_overlap,
+                            abbreviation_bonus=abbrev_bonus,
+                            vector_weight=0.7,
+                            lexical_weight=0.3
+                        )
+                        logger.debug(f"Lexical boost: overlap={lexical_overlap:.3f}, abbrev={abbrev_bonus:.3f}, final={rerank_score:.4f}")
                 
                 reranked.append((cached_query, response, rerank_score))
             
