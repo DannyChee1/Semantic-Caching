@@ -6,10 +6,11 @@ from app.config import get_settings
 from app.models import CacheEntry
 from app.services.embedding_service import EmbeddingService
 from app.services.llm_service import LLMService
+from app.services.reranker_service import RerankerService
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Tuple
+from typing import Optional, Tuple, List
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,7 @@ class CacheService:
         self.settings = get_settings()
         self.embedding_service = EmbeddingService()
         self.llm_service = LLMService()
+        self.reranker_service = RerankerService()
         self.qdrant_client = None
         self.collection_name = self.settings.qdrant_collection_name
         logger.info("CacheService initialized")
@@ -60,6 +62,7 @@ class CacheService:
 
     async def search_similar_query(
         self,
+        query: str,
         query_embedding: list[float],
         db: AsyncSession
     ) -> Optional[Tuple[CacheEntry, float]]:
@@ -74,16 +77,28 @@ class CacheService:
             Tuple of (CacheEntry, similarity_score) if found, None otherwise
         """
         try:
-            # Search in Qdrant - get multiple results to find first non-expired entry
+            # Stage 1: Bi-encoder embedding search (fast recall)
+            # Use lower threshold to get more candidates for reranking
+            initial_threshold = max(0.70, self.settings.similarity_threshold - 0.10)
             search_results = await self.qdrant_client.search(
                 collection_name=self.collection_name,
                 query_vector=query_embedding,
-                limit=10,  # Get more results to find first non-expired
-                score_threshold=self.settings.similarity_threshold
+                limit=10,  # Get top-k candidates for reranking
+                score_threshold=initial_threshold
             )
 
             if not search_results:
-                logger.debug("No similar queries found above threshold")
+                # Check what the top score actually is (even if below threshold)
+                search_all = await self.qdrant_client.search(
+                    collection_name=self.collection_name,
+                    query_vector=query_embedding,
+                    limit=1,
+                    score_threshold=0.0
+                )
+                if search_all:
+                    logger.info(f"No results above threshold {initial_threshold}, top score: {search_all[0].score:.4f}")
+                else:
+                    logger.debug("No similar queries found in Qdrant")
                 return None
 
             # Fetch all vector IDs from search results
@@ -103,18 +118,44 @@ class CacheService:
                 logger.debug("No non-expired cache entries found")
                 return None
 
-            # Find the entry with highest similarity score
-            # Create a mapping of vector_id -> cache_entry
+            # Create mapping of vector_id -> (cache_entry, embedding_score)
             entry_map = {entry.vector_id: entry for entry in valid_entries}
-            
-            # Find the first result that has a valid cache entry
+            candidates = []
             for result in search_results:
                 vector_id = str(result.id)
                 if vector_id in entry_map:
                     cache_entry = entry_map[vector_id]
-                    similarity_score = result.score
-                    
-                    logger.debug(f"Found similar query with score: {similarity_score:.4f}, vector_id: {vector_id}")
+                    candidates.append((cache_entry, result.score))
+
+            if not candidates:
+                logger.debug("No valid cache entries found in search results")
+                return None
+
+            # Stage 2: Reranking (higher precision)
+            # Rerank top candidates if enabled
+            if self.reranker_service.enabled and len(candidates) > 1:
+                rerank_candidates = [
+                    (entry.query_text, entry.response_text, score)
+                    for entry, score in candidates[:self.reranker_service.rerank_top_k]
+                ]
+                reranked = await self.reranker_service.rerank_candidates(query, query_embedding, rerank_candidates)
+                
+                # Use reranked scores, fallback to embedding scores
+                for i, (cached_query, response, rerank_score) in enumerate(reranked):
+                    if rerank_score >= self.settings.similarity_threshold:
+                        # Find corresponding cache entry
+                        for entry, _ in candidates:
+                            if entry.query_text == cached_query:
+                                entry.access_count += 1
+                                entry.last_accessed_at = now
+                                await db.commit()
+                                logger.debug(f"Cache hit after reranking: score={rerank_score:.4f}")
+                                return entry, rerank_score
+
+            # Fallback: Use embedding scores if reranking disabled or no rerank match
+            for cache_entry, similarity_score in candidates:
+                if similarity_score >= self.settings.similarity_threshold:
+                    logger.debug(f"Found similar query with score: {similarity_score:.4f}, vector_id: {cache_entry.vector_id}")
 
                     # Update access metrics
                     cache_entry.access_count += 1
@@ -123,7 +164,7 @@ class CacheService:
 
                     return cache_entry, similarity_score
 
-            logger.debug("No valid cache entries found in search results")
+            logger.debug("No valid cache entries found above final threshold")
             return None
 
         except Exception as e:
@@ -213,7 +254,7 @@ class CacheService:
 
         # Search for similar query if not forcing refresh
         if not force_refresh:
-            result = await self.search_similar_query(query_embedding, db)
+            result = await self.search_similar_query(query, query_embedding, db)
             if result:
                 cache_entry, similarity_score = result
 

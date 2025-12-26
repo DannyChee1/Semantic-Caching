@@ -1,59 +1,10 @@
 # AI Semantic Caching System
 
-A high-performance semantic caching system built with FastAPI, Qdrant, and PostgreSQL that reduces LLM API costs by intelligently caching and retrieving semantically similar queries.
-
-## Table of Contents
-
-- [Architecture Overview](#architecture-overview)
-- [Quick Start](#quick-start)
-- [Design Decisions](#design-decisions)
-- [API Documentation](#api-documentation)
-- [Configuration](#configuration)
-- [Performance & Optimization](#performance--optimization)
-- [Scaling Considerations](#scaling-considerations)
-- [Testing](#testing)
+A high-performance semantic caching system built with FastAPI, Qdrant, and PostgreSQL that reduces LLM API costs by caching and retrieving semantically similar queries.
 
 ## Architecture Overview
 
-### System Components
-
-```
-┌─────────────┐
-│   Client    │
-└──────┬──────┘
-       │
-       ▼
-┌─────────────────────────────────────────────┐
-│           FastAPI Application               │
-│  ┌────────────────────────────────────┐    │
-│  │  Query Endpoint (/api/query)       │    │
-│  └────────┬───────────────────────────┘    │
-│           │                                  │
-│           ▼                                  │
-│  ┌────────────────────────────────────┐    │
-│  │      Cache Service                 │    │
-│  │  1. Generate Embedding             │    │
-│  │  2. Search Similar Vectors         │    │
-│  │  3. Return Cache or Call LLM       │    │
-│  └───┬────────────────────┬───────────┘    │
-│      │                    │                 │
-└──────┼────────────────────┼─────────────────┘
-       │                    │
-       ▼                    ▼
-┌─────────────┐      ┌──────────────┐
-│   Qdrant    │      │  PostgreSQL  │
-│  (Vectors)  │      │  (Metadata)  │
-└─────────────┘      └──────────────┘
-       ▲                    ▲
-       │                    │
-       └────────┬───────────┘
-                │
-         ┌──────▼──────┐
-         │   OpenAI    │
-         │  Embedding  │
-         │     API     │
-         └─────────────┘
-```
+![Architecture Diagram](images/architecture.png)
 
 ### Component Responsibilities
 
@@ -69,7 +20,6 @@ A high-performance semantic caching system built with FastAPI, Qdrant, and Postg
 
 - Docker and Docker Compose
 - OpenAI API key
-- At least 2GB of free RAM
 
 ### Setup Instructions
 
@@ -91,27 +41,24 @@ A high-performance semantic caching system built with FastAPI, Qdrant, and Postg
    docker-compose up --build
    ```
 
-5. **Verify the application is running**
-   ```bash
-   curl http://localhost:3000/health
-   ```
-
-6. **Access the API documentation**
-   - Swagger UI: http://localhost:3000/docs
-   - ReDoc: http://localhost:3000/redoc
+5. **Access the API documentation (Optional)**
+   - Swagger: http://localhost:3000/docs
 
 ### Example Usage
 
+#### Submit a query (first time - cache miss)
+
 ```bash
-# Submit a query
 curl -X POST "http://localhost:3000/api/query" \
   -H "Content-Type: application/json" \
   -d '{
     "query": "What is the capital of France?",
     "force_refresh": false
   }'
+```
 
-# Response (first call - cache miss)
+**Response:**
+```json
 {
   "response": "The capital of France is Paris.",
   "metadata": {
@@ -122,8 +69,21 @@ curl -X POST "http://localhost:3000/api/query" \
     "llm_time_ms": 892.5
   }
 }
+```
 
-# Same query again (cache hit)
+#### Same query again (cache hit)
+
+```bash
+curl -X POST "http://localhost:3000/api/query" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "What is the capital of France?",
+    "force_refresh": false
+  }'
+```
+
+**Response:**
+```json
 {
   "response": "The capital of France is Paris.",
   "metadata": {
@@ -133,15 +93,20 @@ curl -X POST "http://localhost:3000/api/query" \
     "embedding_time_ms": 42.1
   }
 }
+```
 
-# Similar query (cache hit with high similarity)
+#### Similar query (semantic cache hit)
+
+```bash
 curl -X POST "http://localhost:3000/api/query" \
   -H "Content-Type: application/json" \
   -d '{
     "query": "What city is the capital of France?"
   }'
+```
 
-# Response
+**Response:**
+```json
 {
   "response": "The capital of France is Paris.",
   "metadata": {
@@ -151,11 +116,16 @@ curl -X POST "http://localhost:3000/api/query" \
     "embedding_time_ms": 43.8
   }
 }
+```
 
-# Get cache statistics
+#### Get cache statistics
+
+```bash
 curl http://localhost:3000/api/stats
+```
 
-# Response
+**Response:**
+```json
 {
   "total_requests": 150,
   "cache_hits": 98,
@@ -172,27 +142,23 @@ curl http://localhost:3000/api/stats
 ### 1. Embedding Model Selection
 
 **Choice: OpenAI `text-embedding-3-small`**
-
-**Rationale:**
 - **Cost-effective**: 5x cheaper than `text-embedding-3-large`
 - **Fast**: Lower dimensional space (1536 vs 3072) means faster similarity searches
 - **Sufficient accuracy**: 0.85+ similarity threshold works well for semantic matching
 - **Good balance**: Excellent trade-off between cost, speed, and accuracy
 
-**Alternative considered:**
+**Alternatives:**
 - `text-embedding-3-large`: Better accuracy but 5x more expensive and slower
-- Sentence-BERT: Self-hosted but requires more infrastructure
+- SBERT/BAAI/Qwen-8B: Self-hosted/Managed APIs, more complex
 
 ### 2. Vector Database: Qdrant
-
-**Why Qdrant:**
-- **Purpose-built for vectors**: Optimized for ANN/KNN search
+- **Purpose-built for vectors**: Optimized for ANN (Approximate Nearest Neighbor) search
 - **HNSW algorithm**: Fast approximate nearest neighbor search (O(log n))
 - **Filtering capabilities**: Can filter by metadata while searching
 - **Easy scaling**: Supports sharding and replication
 - **Docker-friendly**: Simple deployment and management
 
-**Alternatives considered:**
+**Alternatives:**
 - Pinecone: Great but proprietary and expensive at scale
 - Weaviate: More complex setup
 - pgvector: Good but slower for large datasets
@@ -223,15 +189,19 @@ curl http://localhost:3000/api/stats
 - **0.85-0.90**: Sweet spot - catches paraphrases without false positives
 - **<0.80**: Too lenient, risk of semantically different matches
 
-**Example:**
-```
-Query 1: "What's the weather in NYC?"
-Query 2: "Tell me the weather in New York City"
-Similarity: ~0.88 ✅ Cache hit
+**Real Examples from Testing:**
 
-Query 3: "What's the population of NYC?"
-Similarity: ~0.72 ❌ Cache miss (correctly)
-```
+✅ **Cache Hits (above 0.85):**
+- "What is the capital of France?" vs "Tell me the capital of France" → 0.9104
+- "Who invented the telephone?" vs "Who was the telephone invented by?" → 0.8931
+
+❌ **Cache Misses (below 0.85):**
+- "How does photosynthesis work?" vs "Can you explain photosynthesis?" → 0.7138
+- "What are the benefits of exercise?" vs "What are the advantages of working out?" → 0.7676
+- "How do I learn Python programming?" vs "What is the best way to learn Python?" → 0.8417
+- "What is artificial intelligence?" vs "What is AI?" → 0.7894
+
+**Note:** The 0.85 threshold balances accuracy vs. cache hit rate. Lower thresholds (0.80-0.82) would catch more paraphrases but risk false matches.
 
 ### 5. Time-Sensitive Query Detection
 
@@ -495,45 +465,65 @@ CACHE_TTL_SECONDS=1800
 
 ### Manual Testing
 
+#### Test basic query
+
 ```bash
-# Test basic query
 curl -X POST http://localhost:3000/api/query \
   -H "Content-Type: application/json" \
   -d '{"query": "What is Python?"}'
+```
 
-# Test cache hit (repeat same query)
+#### Test cache hit (repeat same query)
+
+```bash
 curl -X POST http://localhost:3000/api/query \
   -H "Content-Type: application/json" \
   -d '{"query": "What is Python?"}'
+```
 
-# Test semantic similarity
+#### Test semantic similarity
+
+```bash
 curl -X POST http://localhost:3000/api/query \
   -H "Content-Type: application/json" \
   -d '{"query": "Can you explain what Python is?"}'
+```
 
-# Test time-sensitive query
+#### Test time-sensitive query
+
+```bash
 curl -X POST http://localhost:3000/api/query \
   -H "Content-Type: application/json" \
   -d '{"query": "What is the weather today in San Francisco?"}'
+```
 
-# Force refresh
+#### Force refresh (bypass cache)
+
+```bash
 curl -X POST http://localhost:3000/api/query \
   -H "Content-Type: application/json" \
   -d '{"query": "What is Python?", "force_refresh": true}'
+```
 
-# Check statistics
+#### Check statistics
+
+```bash
 curl http://localhost:3000/api/stats
 ```
 
 ### Load Testing (Basic)
 
+#### Create test payload file
+
 ```bash
-# Using Apache Bench
+echo '{"query": "Test query"}' > query.json
+```
+
+#### Run load test with Apache Bench
+
+```bash
 ab -n 100 -c 10 -p query.json -T application/json \
   http://localhost:3000/api/query
-
-# query.json
-echo '{"query": "Test query"}' > query.json
 ```
 
 ### Monitoring
@@ -612,6 +602,7 @@ This project is part of the Boardy AI technical assessment.
 ## Support
 
 For issues or questions, please refer to the Docker logs:
+
 ```bash
 docker-compose logs -f
 ```

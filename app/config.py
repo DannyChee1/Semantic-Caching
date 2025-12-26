@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     time_sensitive_ttl_seconds: int = 300
     max_cache_size: int = 10000
     cleanup_interval_seconds: int = 3600
+    
+    # Reranking Configuration (Two-stage retrieval)
+    enable_reranking: bool = True  # Enable cross-encoder reranking for better precision
+    rerank_top_k: int = 5  # Number of top candidates to rerank
 
     # Application Configuration
     app_name: str = "Semantic Cache API"
