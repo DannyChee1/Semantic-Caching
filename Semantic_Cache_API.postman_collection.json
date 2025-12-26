@@ -1,0 +1,456 @@
+{
+	"info": {
+		"_postman_id": "semantic-cache-api-collection",
+		"name": "Semantic Cache API",
+		"description": "Complete API collection for Semantic Cache API - AI-powered semantic caching to reduce LLM API costs",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "semantic-cache-api"
+	},
+	"item": [
+		{
+			"name": "Health & Info",
+			"item": [
+				{
+					"name": "Health Check",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/health",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"health"
+							]
+						},
+						"description": "Health check endpoint. Returns status of PostgreSQL and Qdrant connections."
+					},
+					"response": []
+				},
+				{
+					"name": "API Info",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								""
+							]
+						},
+						"description": "Get API information and available endpoints."
+					},
+					"response": []
+				}
+			],
+			"description": "Health check and API information endpoints"
+		},
+		{
+			"name": "Query",
+			"item": [
+				{
+					"name": "Process Query (Normal)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has metadata\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('metadata');",
+									"    pm.expect(jsonData.metadata).to.have.property('source');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"What is the capital of France?\",\n  \"forceRefresh\": false\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/query",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"query"
+							]
+						},
+						"description": "Process a query with semantic caching. Returns cached response if semantically similar query exists, otherwise calls LLM and caches the result."
+					},
+					"response": []
+				},
+				{
+					"name": "Process Query (Force Refresh)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"What is the capital of France?\",\n  \"forceRefresh\": true\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/query",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"query"
+							]
+						},
+						"description": "Force refresh - bypass cache and get fresh LLM response."
+					},
+					"response": []
+				},
+				{
+					"name": "Process Query (Semantic Similar)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"Tell me the capital of France\",\n  \"forceRefresh\": false\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/query",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"query"
+							]
+						},
+						"description": "Test semantic similarity - this should hit the cache from the previous query."
+					},
+					"response": []
+				},
+				{
+					"name": "Process Query (Abbreviation)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"What is artificial intelligence?\",\n  \"forceRefresh\": false\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/query",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"query"
+							]
+						},
+						"description": "First query - will call LLM"
+					},
+					"response": []
+				},
+				{
+					"name": "Process Query (Abbreviation - Cache Hit)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"What is AI?\",\n  \"forceRefresh\": false\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/query",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"query"
+							]
+						},
+						"description": "Test abbreviation matching - should hit cache from 'artificial intelligence' query."
+					},
+					"response": []
+				},
+				{
+					"name": "Process Query (Time-Sensitive)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"query\": \"What's the weather today?\",\n  \"forceRefresh\": false\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/api/query",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"query"
+							]
+						},
+						"description": "Time-sensitive query - will have shorter TTL (5 minutes instead of 1 hour)."
+					},
+					"response": []
+				}
+			],
+			"description": "Query processing endpoints with semantic caching"
+		},
+		{
+			"name": "Statistics",
+			"item": [
+				{
+					"name": "Get Cache Statistics",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/stats",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"stats"
+							]
+						},
+						"description": "Get cache performance statistics for today. Includes cache hit rate, total requests, LLM calls, and average similarity scores."
+					},
+					"response": []
+				}
+			],
+			"description": "Cache performance statistics"
+		},
+		{
+			"name": "Cache Management",
+			"item": [
+				{
+					"name": "List Cache Entries (Page 1)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/cache/entries?page=1&page_size=20",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"cache",
+								"entries"
+							],
+							"query": [
+								{
+									"key": "page",
+									"value": "1",
+									"description": "Page number (starts at 1)"
+								},
+								{
+									"key": "page_size",
+									"value": "20",
+									"description": "Entries per page (max 100)"
+								}
+							]
+						},
+						"description": "List cached entries with pagination. Returns entries sorted by creation date (newest first)."
+					},
+					"response": []
+				},
+				{
+					"name": "List Cache Entries (Page 2)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/cache/entries?page=2&page_size=20",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"cache",
+								"entries"
+							],
+							"query": [
+								{
+									"key": "page",
+									"value": "2"
+								},
+								{
+									"key": "page_size",
+									"value": "20"
+								}
+							]
+						},
+						"description": "Get second page of cache entries."
+					},
+					"response": []
+				},
+				{
+					"name": "Clear All Cache",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Cache cleared successfully\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('status');",
+									"    pm.expect(jsonData.status).to.eql('success');",
+									"    pm.expect(jsonData).to.have.property('deleted_entries');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/cache/clear",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"cache",
+								"clear"
+							]
+						},
+						"description": "Clear all cache entries from both PostgreSQL and Qdrant. Returns number of deleted entries."
+					},
+					"response": []
+				},
+				{
+					"name": "Trigger Cleanup",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/cleanup",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"cleanup"
+							]
+						},
+						"description": "Manually trigger cleanup of expired cache entries. Returns number of deleted entries."
+					},
+					"response": []
+				}
+			],
+			"description": "Cache management endpoints"
+		}
+	],
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					""
+				]
+			}
+		},
+		{
+			"listen": "test",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					""
+				]
+			}
+		}
+	],
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "http://localhost:3000",
+			"type": "string"
+		}
+	]
+}
+

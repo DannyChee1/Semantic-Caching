@@ -180,28 +180,35 @@ curl http://localhost:3000/api/stats
   - Efficient storage of high-dimensional data
   - Scalable vector operations
 
-### 4. Similarity Threshold (0.85)
+### 4. Hybrid Similarity Matching
 
-**Default: 0.85 (configurable)**
+**Multi-signal approach combining vector similarity with lexical features:**
 
-**Analysis:**
-- **0.95+**: Too strict, misses semantically similar queries
-- **0.85-0.90**: Sweet spot - catches paraphrases without false positives
-- **<0.80**: Too lenient, risk of semantically different matches
+1. **Vector Similarity (Primary)**: Cosine similarity between query embeddings
+2. **Lexical Matching (Boost)**: Jaccard similarity of keyword overlap
+3. **Abbreviation Detection**: Recognizes AI↔artificial intelligence, ML↔machine learning, etc.
 
-**Real Examples from Testing:**
+**Hybrid Score Formula:**
+```
+final_score = vector_score + (0.15 * lexical_score) + abbreviation_bonus
+```
 
-✅ **Cache Hits (above 0.85):**
-- "What is the capital of France?" vs "Tell me the capital of France" → 0.9104
-- "Who invented the telephone?" vs "Who was the telephone invented by?" → 0.8931
+**Two-Stage Retrieval:**
+1. **Stage 1**: Broad vector search with lower threshold (0.70) to get candidates
+2. **Stage 2**: Rerank with lexical boost to find best match above 0.85
 
-❌ **Cache Misses (below 0.85):**
-- "How does photosynthesis work?" vs "Can you explain photosynthesis?" → 0.7138
-- "What are the benefits of exercise?" vs "What are the advantages of working out?" → 0.7676
-- "How do I learn Python programming?" vs "What is the best way to learn Python?" → 0.8417
-- "What is artificial intelligence?" vs "What is AI?" → 0.7894
+**Default Threshold: 0.85 (configurable)**
 
-**Note:** The 0.85 threshold balances accuracy vs. cache hit rate. Lower thresholds (0.80-0.82) would catch more paraphrases but risk false matches.
+✅ **Cache Hits:**
+- "What is the capital of France?" vs "Tell me the capital of France" → 0.99+
+- "What is AI?" vs "What is artificial intelligence?" → 0.95+ (with abbreviation bonus)
+- "Who invented the telephone?" vs "Who created the telephone?" → 0.90+
+
+❌ **Cache Misses (Related but Different):**
+- "What is Python?" vs "What is JavaScript?" → Different topics
+- "What is machine learning?" vs "What are the types of machine learning?" → Different questions
+
+**Note:** The hybrid approach catches more paraphrases and abbreviations than pure vector matching.
 
 ### 5. Time-Sensitive Query Detection
 
@@ -300,9 +307,49 @@ Health check endpoint.
 }
 ```
 
+#### GET `/api/cache/entries`
+
+List cached entries with pagination.
+
+**Query Parameters:**
+- `page` (int, default: 1): Page number
+- `page_size` (int, default: 20, max: 100): Entries per page
+
+**Response:**
+```json
+{
+  "entries": [
+    {
+      "id": 1,
+      "query_text": "What is the capital of France?",
+      "is_time_sensitive": false,
+      "created_at": "2024-01-15T10:00:00Z",
+      "expires_at": "2024-01-15T11:00:00Z",
+      "access_count": 5
+    }
+  ],
+  "total": 52,
+  "page": 1,
+  "page_size": 20
+}
+```
+
+#### POST `/api/cache/clear`
+
+Clear all cache entries.
+
+**Response:**
+```json
+{
+  "status": "success",
+  "deleted_entries": 52,
+  "timestamp": "2024-01-15T10:30:00Z"
+}
+```
+
 #### POST `/api/cleanup`
 
-Manually trigger cache cleanup.
+Manually trigger cleanup of expired entries.
 
 **Response:**
 ```json
@@ -327,6 +374,11 @@ Manually trigger cache cleanup.
 | `TIME_SENSITIVE_TTL_SECONDS` | `300` | TTL for time-sensitive queries (5 min) |
 | `MAX_CACHE_SIZE` | `10000` | Maximum cache entries |
 | `CLEANUP_INTERVAL_SECONDS` | `3600` | Cleanup frequency (1 hour) |
+| `ENABLE_RERANKING` | `true` | Enable two-stage retrieval with reranking |
+| `RERANK_TOP_K` | `5` | Number of candidates to rerank |
+| `ENABLE_LEXICAL_MATCHING` | `true` | Enable lexical similarity boost |
+| `ENABLE_ABBREVIATION_MATCHING` | `true` | Enable abbreviation detection |
+| `ENABLE_QUANTIZATION` | `true` | Enable INT8 quantization for memory efficiency |
 | `POSTGRES_DB` | `semantic_cache` | PostgreSQL database name |
 | `POSTGRES_USER` | `cacheuser` | PostgreSQL username |
 | `POSTGRES_PASSWORD` | - | PostgreSQL password (required) |
@@ -392,9 +444,9 @@ CACHE_TTL_SECONDS=1800
    - Cache embeddings separately for common prefixes
    - Useful for variations: "What is...", "How do..."
 
-4. **Qdrant Quantization**
-   - Enable scalar or product quantization
-   - Reduce memory by 75% with minimal accuracy loss
+4. **Qdrant Quantization** (Implemented)
+   - INT8 scalar quantization enabled by default
+   - Reduces memory usage with minimal accuracy loss
 
 5. **Pre-warming**
    - Pre-populate cache with common queries
@@ -462,6 +514,55 @@ CACHE_TTL_SECONDS=1800
 - Well worth it at any scale >1000 requests/day
 
 ## Testing
+
+### Benchmark Suite
+
+Run the comprehensive benchmark test to evaluate cache performance:
+
+```bash
+# Install test dependencies
+pip install aiohttp
+
+# Run benchmark (clear cache first)
+python tests/benchmark.py --clear-cache
+
+# Run with load test
+python tests/benchmark.py --clear-cache --load-test
+
+# Custom API URL
+python tests/benchmark.py --api-url http://localhost:3000
+```
+
+**Benchmark Categories:**
+- Exact Duplicates (should always hit)
+- Semantic Paraphrases (should hit with high similarity)
+- Abbreviation Matching (AI↔artificial intelligence)
+- Related but Different (should NOT hit)
+- Unrelated Queries (should NOT hit)
+- Time-Sensitive Queries
+- Edge Cases (special characters, long/short queries)
+
+**Sample Output:**
+```
+BENCHMARK RESULTS
+======================================================================
+
+OVERALL RESULTS:
+  Total tests:  30
+  Passed:       28
+  Failed:       2
+  Pass rate:    93.3%
+
+RESULTS BY CATEGORY:
+----------------------------------------------------------------------
+Category                       Pass/Total   Rate       Avg Sim    Avg Time
+----------------------------------------------------------------------
+Exact Duplicates               2/2          100.0%     1.0000     45.2ms
+Semantic Paraphrases           8/9           88.9%     0.9234     52.1ms
+Abbreviation Matching          2/2          100.0%     0.9512     48.7ms
+Related but Different          5/5          100.0%     0.7823     51.3ms
+----------------------------------------------------------------------
+```
 
 ### Manual Testing
 
@@ -541,24 +642,32 @@ ab -n 100 -c 10 -p query.json -T application/json \
 AI-Semantic-Caching/
 ├── app/
 │   ├── __init__.py
-│   ├── main.py              # FastAPI application
-│   ├── config.py            # Configuration management
-│   ├── models.py            # SQLAlchemy models
-│   ├── schemas.py           # Pydantic schemas
-│   ├── database.py          # Database setup
+│   ├── main.py                    # FastAPI application
+│   ├── config.py                  # Configuration management
+│   ├── models.py                  # SQLAlchemy models
+│   ├── schemas.py                 # Pydantic schemas
+│   ├── database.py                # Database setup
 │   ├── services/
 │   │   ├── __init__.py
 │   │   ├── embedding_service.py   # OpenAI embeddings
 │   │   ├── llm_service.py         # OpenAI completions
-│   │   └── cache_service.py       # Main caching logic
+│   │   ├── cache_service.py       # Main caching logic
+│   │   ├── reranker_service.py    # Two-stage reranking
+│   │   └── lexical_matcher.py     # Lexical similarity
+│   ├── data/
+│   │   └── abbreviations.py       # Abbreviation mappings
 │   └── utils/
 │       ├── __init__.py
-│       └── metrics.py       # Background tasks
-├── docker-compose.yml       # Docker orchestration
-├── Dockerfile              # FastAPI container
-├── requirements.txt        # Python dependencies
-├── init.sql               # PostgreSQL initialization
-├── .env.example           # Environment template
+│       └── metrics.py             # Background tasks
+├── tests/
+│   ├── __init__.py
+│   ├── test_cases.py              # Benchmark test cases
+│   └── benchmark.py               # Benchmark runner
+├── docker-compose.yml             # Docker orchestration
+├── Dockerfile                     # FastAPI container
+├── requirements.txt               # Python dependencies
+├── init.sql                       # PostgreSQL initialization
+├── .env.example                   # Environment template
 ├── .gitignore
 ├── .dockerignore
 └── README.md

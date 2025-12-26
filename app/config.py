@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     qdrant_host: str = "localhost"
     qdrant_port: int = 6334  # gRPC port (6333 is REST)
     qdrant_collection_name: str = "query_embeddings"
+    
+    # Quantization Configuration
+    enable_quantization: bool = True  # Enable scalar quantization (4x compression, ~1% accuracy loss)
+    quantization_always_ram: bool = True  # Keep quantized vectors in RAM for faster search
 
     # Cache Configuration
     similarity_threshold: float = 0.85

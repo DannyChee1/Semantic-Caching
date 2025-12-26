@@ -1,16 +1,21 @@
 from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct, Filter, FieldCondition, Range
+from qdrant_client.models import (
+    Distance, VectorParams, PointStruct,
+    ScalarQuantization, ScalarQuantizationConfig, ScalarType
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, func, text
+from datetime import datetime, timedelta, timezone
+from typing import Optional, Tuple
+import logging
+import uuid
+
 from app.config import get_settings
 from app.models import CacheEntry
 from app.services.embedding_service import EmbeddingService
 from app.services.llm_service import LLMService
 from app.services.reranker_service import RerankerService
-import logging
-import uuid
-from datetime import datetime, timedelta, timezone
-from typing import Optional, Tuple, List
+from app.services.lexical_matcher import LexicalMatcher
 
 logger = logging.getLogger(__name__)
 
@@ -45,16 +50,53 @@ class CacheService:
 
             if not collection_exists:
                 embedding_dim = await self.embedding_service.get_embedding_dimension()
+                
+                # Configure quantization if enabled
+                quantization_config = None
+                if self.settings.enable_quantization:
+                    quantization_config = ScalarQuantization(
+                        scalar=ScalarQuantizationConfig(
+                            type=ScalarType.INT8,
+                            quantile=0.99,  # Exclude 1% of extreme values for better accuracy
+                            always_ram=self.settings.quantization_always_ram
+                        )
+                    )
+                    logger.info("Quantization enabled: INT8 scalar quantization")
+                
                 await self.qdrant_client.create_collection(
                     collection_name=self.collection_name,
                     vectors_config=VectorParams(
                         size=embedding_dim,
                         distance=Distance.COSINE
-                    )
+                    ),
+                    quantization_config=quantization_config
                 )
                 logger.info(f"Created Qdrant collection: {self.collection_name}")
             else:
                 logger.info(f"Qdrant collection already exists: {self.collection_name}")
+                
+                # Check if quantization needs to be added to existing collection
+                if self.settings.enable_quantization:
+                    try:
+                        collection_info = await self.qdrant_client.get_collection(self.collection_name)
+                        has_quantization = collection_info.config.params.quantization_config is not None
+                        
+                        if not has_quantization:
+                            logger.warning("Collection exists without quantization. Adding quantization config...")
+                            quantization_config = ScalarQuantization(
+                                scalar=ScalarQuantizationConfig(
+                                    type=ScalarType.INT8,
+                                    quantile=0.99,
+                                    always_ram=self.settings.quantization_always_ram
+                                )
+                            )
+                            await self.qdrant_client.update_collection(
+                                collection_name=self.collection_name,
+                                quantization_config=quantization_config
+                            )
+                            logger.info("Quantization added to existing collection. Vectors will be quantized on next index update.")
+                    except Exception as e:
+                        logger.warning(f"Could not check/update quantization config: {str(e)}")
 
         except Exception as e:
             logger.error(f"Error initializing Qdrant: {str(e)}")
@@ -67,9 +109,13 @@ class CacheService:
         db: AsyncSession
     ) -> Optional[Tuple[CacheEntry, float]]:
         """
-        Search for similar queries in vector store
+        Search for similar queries in vector store using two-stage retrieval.
+
+        Stage 1: Fast bi-encoder search (when reranking enabled, use lower threshold)
+        Stage 2: Cross-encoder reranking for higher precision (optional)
 
         Args:
+            query: Original query text
             query_embedding: Embedding vector of the query
             db: Database session
 
@@ -77,28 +123,32 @@ class CacheService:
             Tuple of (CacheEntry, similarity_score) if found, None otherwise
         """
         try:
-            # Stage 1: Bi-encoder embedding search (fast recall)
-            # Use lower threshold to get more candidates for reranking
-            initial_threshold = max(0.70, self.settings.similarity_threshold - 0.10)
+            # Determine search strategy based on whether reranking is enabled
+            reranking_enabled = self.reranker_service.enabled
+
+            if reranking_enabled:
+                # Two-stage retrieval: use lower threshold to get more candidates for reranking
+                # Lower threshold (0.55) catches abbreviations that embeddings don't recognize well
+                search_threshold = max(0.55, self.settings.similarity_threshold - 0.25)
+                search_limit = self.reranker_service.rerank_top_k
+            else:
+                # Single-stage: use configured threshold directly
+                search_threshold = self.settings.similarity_threshold
+                search_limit = 5  # Still get a few in case of borderline matches
+
+            logger.info(f"Searching with threshold={search_threshold:.2f}, limit={search_limit}, reranking={reranking_enabled}")
+
             search_results = await self.qdrant_client.search(
                 collection_name=self.collection_name,
                 query_vector=query_embedding,
-                limit=10,  # Get top-k candidates for reranking
-                score_threshold=initial_threshold
+                limit=search_limit,
+                score_threshold=search_threshold
             )
 
-            if not search_results:
-                # Check what the top score actually is (even if below threshold)
-                search_all = await self.qdrant_client.search(
-                    collection_name=self.collection_name,
-                    query_vector=query_embedding,
-                    limit=1,
-                    score_threshold=0.0
-                )
-                if search_all:
-                    logger.info(f"No results above threshold {initial_threshold}, top score: {search_all[0].score:.4f}")
-                else:
-                    logger.debug("No similar queries found in Qdrant")
+            if search_results:
+                logger.info(f"Qdrant search returned {len(search_results)} results, top score: {search_results[0].score:.4f}")
+            else:
+                logger.info("No results above threshold in Qdrant")
                 return None
 
             # Fetch all vector IDs from search results
@@ -132,16 +182,21 @@ class CacheService:
                 return None
 
             # Stage 2: Reranking (higher precision)
-            # Rerank top candidates if enabled
-            if self.reranker_service.enabled and len(candidates) > 1:
+            # Rerank top candidates if enabled (including single candidate case)
+            if self.reranker_service.enabled and len(candidates) >= 1:
+                logger.info(f"Reranking {len(candidates)} candidates...")
                 rerank_candidates = [
                     (entry.query_text, entry.response_text, score)
                     for entry, score in candidates[:self.reranker_service.rerank_top_k]
                 ]
                 reranked = await self.reranker_service.rerank_candidates(query, query_embedding, rerank_candidates)
-                
-                # Use reranked scores, fallback to embedding scores
-                for i, (cached_query, response, rerank_score) in enumerate(reranked):
+
+                # Log reranked scores
+                for cached_query, response, rerank_score in reranked:
+                    logger.info(f"Reranked: '{cached_query[:40]}...' -> score={rerank_score:.4f} (threshold={self.settings.similarity_threshold})")
+
+                # Use reranked scores - no fallback to raw embedding scores
+                for cached_query, response, rerank_score in reranked:
                     if rerank_score >= self.settings.similarity_threshold:
                         # Find corresponding cache entry
                         for entry, _ in candidates:
@@ -149,10 +204,13 @@ class CacheService:
                                 entry.access_count += 1
                                 entry.last_accessed_at = now
                                 await db.commit()
-                                logger.debug(f"Cache hit after reranking: score={rerank_score:.4f}")
+                                logger.info(f"CACHE HIT after reranking: score={rerank_score:.4f}")
                                 return entry, rerank_score
 
-            # Fallback: Use embedding scores if reranking disabled or no rerank match
+                logger.info("No candidates passed reranking threshold")
+                return None  # Don't fallback - trust the reranker's decision
+
+            # Only use raw embedding scores if reranking is disabled
             for cache_entry, similarity_score in candidates:
                 if similarity_score >= self.settings.similarity_threshold:
                     logger.debug(f"Found similar query with score: {similarity_score:.4f}, vector_id: {cache_entry.vector_id}")
@@ -209,8 +267,10 @@ class CacheService:
 
             await self.qdrant_client.upsert(
                 collection_name=self.collection_name,
-                points=[point]
+                points=[point],
+                wait=True  # Wait for indexing to complete
             )
+            logger.debug(f"Vector stored in Qdrant, vector_id: {vector_id}")
 
             # Store in PostgreSQL
             cache_entry = CacheEntry(
@@ -246,15 +306,26 @@ class CacheService:
         Returns:
             Dictionary with response and metadata
         """
-        # Generate embedding
-        query_embedding, embedding_time = await self.embedding_service.generate_embedding(query)
+        # Expand abbreviations for better embedding similarity
+        # "What is ML?" -> "What is ML (machine learning)?"
+        expanded_query = LexicalMatcher.expand_abbreviations(query)
+        if expanded_query != query:
+            logger.info(f"Query expanded: '{query}' -> '{expanded_query}'")
+
+        # Generate embedding from expanded query
+        query_embedding, embedding_time = await self.embedding_service.generate_embedding(expanded_query)
 
         cache_entry = None
         similarity_score = None
 
         # Search for similar query if not forcing refresh
         if not force_refresh:
+            logger.debug(f"Searching cache for query: {query[:50]}...")
             result = await self.search_similar_query(query, query_embedding, db)
+            if result:
+                logger.info(f"Cache hit found! Similarity score: {result[1]:.4f}")
+            else:
+                logger.debug("No cache hit found")
             if result:
                 cache_entry, similarity_score = result
 

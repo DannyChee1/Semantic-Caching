@@ -15,8 +15,16 @@ services:
       - QDRANT_PORT=6334
       - SIMILARITY_THRESHOLD=${SIMILARITY_THRESHOLD:-0.85}
       - CACHE_TTL_SECONDS=${CACHE_TTL_SECONDS:-3600}
+      - TIME_SENSITIVE_TTL_SECONDS=${TIME_SENSITIVE_TTL_SECONDS:-300}
       - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
+      # Reranking and hybrid matching configuration
+      - ENABLE_RERANKING=${ENABLE_RERANKING:-true}
+      - RERANK_TOP_K=${RERANK_TOP_K:-5}
+      - ENABLE_LEXICAL_MATCHING=${ENABLE_LEXICAL_MATCHING:-true}
+      - ENABLE_ABBREVIATION_MATCHING=${ENABLE_ABBREVIATION_MATCHING:-true}
+      # Quantization configuration
+      - ENABLE_QUANTIZATION=${ENABLE_QUANTIZATION:-true}
     depends_on:
       postgres:
         condition: service_healthy
